@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="ProjectModuleManager">
+    <modules>
+      <module fileurl="file://$PROJECT_DIR$/.idea/agentops-traceevaluate-langgraph-mlflow.iml" filepath="$PROJECT_DIR$/.idea/agentops-traceevaluate-langgraph-mlflow.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/automate-ragops.iml" filepath="$PROJECT_DIR$/.idea/automate-ragops.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/genai-ml-platform-examples-main.iml" filepath="$PROJECT_DIR$/.idea/genai-ml-platform-examples-main.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/mediflow.iml" filepath="$PROJECT_DIR$/.idea/mediflow.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/sagemaker-automated-drift-and-trend-monitoring.iml" filepath="$PROJECT_DIR$/.idea/sagemaker-automated-drift-and-trend-monitoring.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/sagemaker-mlp-sdk.iml" filepath="$PROJECT_DIR$/.idea/sagemaker-mlp-sdk.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/sagemigrator.iml" filepath="$PROJECT_DIR$/.idea/sagemigrator.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/server.iml" filepath="$PROJECT_DIR$/.idea/server.iml" />
+    </modules>
+  </component>
+</project>

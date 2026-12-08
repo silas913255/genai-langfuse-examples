@@ -49,3 +49,63 @@ class _LangfuseContext:
 
 
 langfuse_context = _LangfuseContext()
+
+
+# ---- Langfuse v4 events_only: /api/public/traces is gone. Rebuild "traces" from observations. ----
+class _TraceView:
+    """Looks like a v2 trace object (id/input/output/...) built from the root observation."""
+    def __init__(self, obs):
+        self._obs = obs
+        self.id = _get(obs, "trace_id")
+    def __getattr__(self, k):
+        return _get(self._obs, k)
+
+
+def _get(o, k):
+    if isinstance(o, dict):
+        return o.get(k, o.get({"trace_id": "traceId", "parent_observation_id": "parentObservationId",
+                               "start_time": "startTime", "session_id": "sessionId"}.get(k, k)))
+    return getattr(o, k, None)
+
+
+class _Page:
+    def __init__(self, data):
+        self.data = data
+
+
+def list_traces(page=1, limit=50, name=None, session_id=None, user_id=None, tags=None,
+                from_timestamp=None, to_timestamp=None, **_):
+    """Drop-in replacement for v2 `langfuse.fetch_traces(...)` on Langfuse v4 servers.
+    Filters on the root observation name (v4 stores trace name on the root span)."""
+    import json as _json
+    if page and page > 1:
+        return _Page([])
+    flt = []
+    if name:
+        flt.append({"type": "string", "column": "name", "operator": "=", "value": name})
+    if user_id:
+        flt.append({"type": "string", "column": "userId", "operator": "=", "value": user_id})
+    kw = {"fields": "core,basic,io", "limit": 1000}
+    if flt:
+        kw["filter"] = _json.dumps(flt)
+    obs = get_client().api.observations.get_many(**kw).data or []
+    roots = {}
+    for o in obs:
+        tid = _get(o, "trace_id")
+        if not tid:
+            continue
+        if _get(o, "parent_observation_id") is None or tid not in roots:
+            roots[tid] = o
+    out = list(roots.values())
+    def _ts(o):
+        t = _get(o, "start_time")
+        try:
+            return t.timestamp()
+        except Exception:
+            return 0
+    if from_timestamp is not None:
+        out = [o for o in out if _ts(o) == 0 or _ts(o) >= from_timestamp.timestamp()]
+    if to_timestamp is not None:
+        out = [o for o in out if _ts(o) == 0 or _ts(o) <= to_timestamp.timestamp()]
+    out.sort(key=_ts, reverse=True)
+    return _Page([_TraceView(o) for o in out[: (limit or len(out))]])

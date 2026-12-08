@@ -1,0 +1,1156 @@
+{
+ "cells": [
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "# 使用 Ragas 和 Langfuse 评估检索增强生成（RAG）管道\n",
+    "\n",
+    "在本 notebook 中，我们将探索如何使用 [RAGAS](https://docs.ragas.io/en/v0.1.21/index.html) 等开源工具评估检索增强生成（RAG）管道的质量，并借助 [Langfuse](https://langfuse.com/) 的功能，通过 Trace 和 span 管理和追踪 RAG 管道。我们将创建一个 Bedrock Knowledge Base，并利用 RAG 批量生成结果演示离线评估与评分。\n",
+    "\n",
+    "> ℹ️ 注意：本 notebook 的部分步骤需要用户自行配置。\n",
+    ">\n",
+    "> 当某个单元格需要用户配置时，你会看到类似这样带有 👉 表情的提示。\n",
+    ">\n",
+    "> 请留意带有 👉 表情的说明，并在运行代码单元格之前，在 AWS 控制台或相应单元格中完成配置。"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "## 前提条件\n",
+    "\n",
+    "> 如果尚未选择内核，请点击右上角的\"Select Kernel\"按钮，选择 Python Environments，然后选择\".venv (Python 3.9.20) .venv/bin/python Recommended\"。\n",
+    "\n",
+    "> 按 Shift + Enter 执行每个 notebook 单元格。\n",
+    "\n",
+    "> ℹ️ 如果你参加的是由讲师指导、使用 AWS 提供的临时账户的 workshop，可以**跳过这些前提步骤**"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "### Amazon OpenSearch 的额外权限\n",
+    "\n",
+    "要完成本 notebook 中手动设置 Bedrock Knowledge Base 的步骤，你的 **AWS 控制台用户/角色**需要：\n",
+    "\n",
+    "- [使用 Amazon OpenSearch 向量集合的权限](https://docs.aws.amazon.com/opensearch-service/latest/developerguide/serverless-vector-search.html)\n",
+    "- **创建 IAM 角色**并为其附加策略的权限，包括：`iam:AttachRolePolicy`、`iam:CreateRole`、`iam:DetachRolePolicy`、`iam:GetRole`、`iam:PassRole`、`iam:CreatePolicy`、`iam:CreatePolicyVersion` 和 `iam:DeletePolicyVersion`。\n",
+    "\n",
+    "> ℹ️ **注意：** 在测试中，我们发现仅使用上述链接中的 `aoss` 策略语句创建 Bedrock KB 时会出现 `NetworkError` 问题。改为在 `*` 上授予 `aoss:*` 后问题得以解决，但在生产环境中使用前，应考虑缩小这些权限范围。\n",
+    "\n",
+    "请前往 [AWS Identity and Access Management (IAM) 控制台](https://console.aws.amazon.com/iam/home?#/home)为你的用户或角色授予权限。"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "### 依赖项与环境变量"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "# Uncomment the following line to install dependencies if you are not using AWS workshop environment\n",
+    "!uv pip install --force-reinstall -U -r ./requirements.txt --quiet"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "请确保已完成前提条件：设置 Langfuse 项目，并在 .env 文件中配置 API 密钥，以连接自托管或云端 Langfuse 环境。\n",
+    "\n",
+    "1. 在 workshop 环境中进入目录 `genai-ml-platform-examples/integration/genaiops-langfuse-on-aws/`。\n",
+    "\n",
+    "2. 找到名为 `.env.example` 的文件，在同一目录下复制一份，并将副本重命名为 `.env`。\n",
+    "\n",
+    "3. 在编辑器中打开 `.env` 文件，准备填入实际的 Langfuse 凭证。你需要从 Langfuse 项目设置的 API Keys 部分获取三个值。\n",
+    "\n",
+    "`.env` 中完成后的配置应遵循以下格式：\n",
+    "\n",
+    "```\n",
+    "LANGFUSE_PUBLIC_KEY=pk-lf-your-actual-public-key\n",
+    "LANGFUSE_SECRET_KEY=sk-lf-your-actual-secret-key\n",
+    "LANGFUSE_HOST=xxx\n",
+    "```\n",
+    "\n",
+    "> **重要**：从 Langfuse 门户复制凭证时请注意，较新版本的 Langfuse 显示的是 `LANGFUSE_BASE_URL`。但这些实验使用的是较旧版本的 Langfuse 库，需要的是 `LANGFUSE_HOST`。请在 `.env` 文件中使用 `LANGFUSE_HOST` 而非 `LANGFUSE_BASE_URL`。值（URL）保持不变，只是变量名不同。\n",
+    "\n",
+    "填入实际凭证后保存文件。在执行 Langfuse 集成练习时，notebook 会自动加载这些环境变量。"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "# If you completed the .env setup above, skip this cell.\n",
+    "# Otherwise, uncomment and set your Langfuse credentials below:\n",
+    "\n",
+    "# import os\n",
+    "# os.environ[\"LANGFUSE_SECRET_KEY\"] = \"sk-lf-...\"  # Your Langfuse project secret key\n",
+    "# os.environ[\"LANGFUSE_PUBLIC_KEY\"] = \"pk-lf-...\"  # Your Langfuse project public key\n",
+    "# os.environ[\"LANGFUSE_HOST\"] = \"xxx\"  # Your Langfuse host URL"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "更多详情请参阅 [Langfuse 文档](https://langfuse.com/docs/get-started)。"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "## 初始化与身份验证检查\n",
+    "运行以下单元格以初始化常用库和客户端。"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "import json\n",
+    "import os\n",
+    "from typing import Any\n",
+    "\n",
+    "# External Dependencies:\n",
+    "import pandas as pd  # For working with tabular data\n",
+    "from dotenv import load_dotenv\n",
+    "\n",
+    "\n",
+    "load_dotenv(\"../.env\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "初始化 AWS Bedrock 客户端，并检查你的账户中可用的模型。"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "import os\n",
+    "import sys\n",
+    "\n",
+    "sys.path.append(os.path.abspath(\"..\"))\n",
+    "from config import AWS_REGION  # follows the workshop deployment region (default us-west-2)\n",
+    "\n",
+    "print(f\"Using AWS region: {AWS_REGION}\")\n",
+    "\n",
+    "import boto3  # General Python SDK for AWS (including Bedrock)\n",
+    "\n",
+    "\n",
+    "# used to access Bedrock configuration\n",
+    "bedrock = boto3.client(service_name=\"bedrock\", region_name=AWS_REGION)\n",
+    "\n",
+    "bedrock_agent_runtime = boto3.client(service_name=\"bedrock-agent-runtime\", region_name=AWS_REGION)\n",
+    "\n",
+    "# Check which models are available in your account\n",
+    "models = bedrock.list_inference_profiles()\n",
+    "for model in models[\"inferenceProfileSummaries\"]:\n",
+    "    print(model[\"inferenceProfileName\"] + \" - \" + model[\"inferenceProfileId\"])"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "初始化 Langfuse 客户端并检查凭证是否有效。"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "from langfuse import Langfuse\n",
+    "\n",
+    "\n",
+    "# langfuse client\n",
+    "langfuse = Langfuse()\n",
+    "if langfuse.auth_check():\n",
+    "    print(\"Langfuse has been set up correctly\")\n",
+    "    print(f\"You can access your Langfuse instance at: {os.environ['LANGFUSE_HOST']}\")\n",
+    "else:\n",
+    "    print(\"Credentials not found or invalid. Check your Langfuse API key and host in the .env file.\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "## 设置 Knowledge Base\n",
+    "接下来，我们将文档上传到 Amazon S3 并创建向量存储（Knowledge Base），以便针对用户查询执行检索增强生成（RAG）。在以下步骤中，我们将配置：\n",
+    "\n",
+    "- 用于存储文档语料库的 Amazon S3 bucket_name。\n",
+    "- 存储桶下用于存放构件的文件夹前缀。"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "from botocore.exceptions import ClientError\n",
+    "\n",
+    "\n",
+    "botosess = boto3.Session(region_name=AWS_REGION)\n",
+    "region = botosess.region_name\n",
+    "account_id = boto3.client(\"sts\").get_caller_identity()[\"Account\"]\n",
+    "bucket_name = f\"eval-{account_id}-{region}\"\n",
+    "s3_prefix = \"bedrock-rag-eval\"\n",
+    "\n",
+    "# check if s3 bucket exists or not, if not, create bucket\n",
+    "s3 = boto3.client(\"s3\", region_name=region)\n",
+    "try:\n",
+    "    s3.head_bucket(Bucket=bucket_name)\n",
+    "    print(f\"Bucket {bucket_name} exists\")\n",
+    "except ClientError:\n",
+    "    print(f\"Creating bucket {bucket_name}\")\n",
+    "    if region == \"us-east-1\":\n",
+    "        # us-east-1 is the default location and rejects an explicit LocationConstraint\n",
+    "        s3.create_bucket(Bucket=bucket_name)\n",
+    "    else:\n",
+    "        s3.create_bucket(Bucket=bucket_name, CreateBucketConfiguration={\"LocationConstraint\": region})"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "### 将文档上传到 Amazon S3\n",
+    "\n",
+    "首先，需要将示例文档上传到 Amazon S3，只需运行下面的代码单元格即可："
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "corpus_s3uri = f\"s3://{bucket_name}/{s3_prefix}/corpus\"\n",
+    "print(f\"Syncing corpus to:\\n{corpus_s3uri}/\")\n",
+    "\n",
+    "# We will use the AWS CLI to recursively sync the folder to the S3 bucket.\n",
+    "!aws s3 sync --quiet ./datasets/corpus {corpus_s3uri}/"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "### 在 AWS 控制台中创建 Knowledge Base\n",
+    "> 👉 本节包含需要你手动执行的步骤，而不仅仅是运行代码单元格！"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "设置用于测试的 Bedrock Knowledge Base 最简单的方式是**通过 AWS 控制台手动创建**：\n",
+    "\n",
+    "1. 首先，**打开** [Amazon Bedrock 控制台](https://console.aws.amazon.com/bedrock/home?#/knowledge-bases)，在左侧菜单中选择 *Orchestration > Knowledge bases*，如下方截图所示：\n",
+    "\n",
+    "    > ℹ️ **确认**界面右上角显示的是正确的 *AWS 区域*\n",
+    "\n",
+    "![KB Console](images/bedrock-kbs/01-bedrock-kb-console.png \"Screenshot of AWS Console for Amazon Bedrock Knowledge Bases, showing 'Create knowledge base' action button\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "2. 点击 **Create knowledge base** 按钮并选择 **Knowledge Base with vector store**。在打开的页面中：\n",
+    "\n",
+    "- **knowledge base name** 填写 `example-squad-kb`\n",
+    "- **knowledge base description** 可填写（类似）`Demo knowledge base for question answering evaluation`\n",
+    "- 其他设置保持默认（允许创建新的执行角色，不添加标签）\n",
+    "- 数据源请选择 Amazon S3（默认）\n",
+    "\n",
+    "配置应如下方截图所示：\n",
+    "\n",
+    "![KB Basics](images/bedrock-kbs/02a-create-kb-basics.png \"Screenshot of step 1 in Bedrock Knowledge Base creation workflow: with KB name, description, (create new) execution role, and (empty) tags configured. At the end of the form, a 'Next' button is visible.\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "3. 在 **Next** 页面中配置 S3 数据源。\n",
+    "\n",
+    "    数据源保持为 S3，然后选择上一步创建的存储桶和前缀，并使用 Amazon Bedrock 默认解析器。\n",
+    "\n",
+    "![](images/bedrock-kbs/02b-create-kb-data-source.png \"Screenshot of Knowledge Base vector index settings including Cohere Embed Multilingual embedding model, and quick-create vector store. 'Next' button is visible.\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "4. 在 **Next** 页面中配置向量索引：\n",
+    "\n",
+    "    *embeddings model* 选择 `Amazon Titan Embeddings V2`\n",
+    "\n",
+    "    *Vector database* 选择 `Quick create a new vector store`\n",
+    "\n",
+    "    关于 Bedrock Knowledge Bases 支持的各种向量存储，可在此页面或 [Amazon Bedrock 开发者指南](https://docs.aws.amazon.com/bedrock/latest/userguide/knowledge-base-setup.html)中了解更多信息。该默认选项会创建一个新的 [Amazon OpenSearch Serverless](https://docs.aws.amazon.com/opensearch-service/latest/developerguide/serverless-overview.html) 集群\n",
+    "\n",
+    "    其他设置保持默认（如下所示），即可继续：\n",
+    "\n",
+    "![](images/bedrock-kbs/02c-create-kb-index.png \"Screenshot of Knowledge Base vector index settings including Cohere Embed Multilingual embedding model, and quick-create vector store. 'Next' button is visible.\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "5. 点击 **Next** 检查配置，然后点击 **Create knowledge base** 完成创建。\n",
+    "\n",
+    "    > ⏰ 创建可能需要**几分钟**。向上滚动可看到进度提示横幅。你也可以在另一个标签页中查看 [Amazon OpenSearch Serverless Collections 控制台](https://console.aws.amazon.com/aos/home?#opensearch/collections)，应能看到正在创建的底层向量集合。\n",
+    "\n",
+    "    Knowledge Base 创建成功后，你将被引导至其详情页面，如下所示：\n",
+    "\n",
+    "![](images/bedrock-kbs/03-kb-detail-page.png \"Detail screen for the created Amazon Bedrock Knowledge Base, showing creation success banner. Includes sections 'Knowledge base overview' (containing the KB ID, name, and other details); 'Tags' (empty); 'Data source' (one Amazon S3 data source listed); 'Embeddings model' (Cohere Embed); and an interactive 'Test knowledge base' chat sidebar on the right with a warning that some data sources have not been synced.\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "6. 如前面的提示框所述，在**同步**数据源之前，新的 Knowledge Base 中还不包含你的文档：\n",
+    "\n",
+    "    在数据源列表中勾选 S3 数据源名称左侧的复选框以**选中**它，然后点击上方的 **Sync** 按钮开始同步。\n",
+    "\n",
+    "    *Status* 会在几秒内变为 `Syncing`，随后恢复为 `Available`\n",
+    "\n",
+    "![](images/bedrock-kbs/04a-kb-data-source-after-sync.png \"Screenshot of KB 'data source' section after running sync, with the data source selected and status showing as 'available'\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "同步完成后，Knowledge Base 即可使用。\n",
+    "\n",
+    "你也可以点击进入数据源，确认同步已按预期 `Added` 20 个文件：\n",
+    "\n",
+    "<img src=\"images/bedrock-kbs/04b-kb-data-sync-details.png\" width=\"600\" alt=\"Data source details screen showing sync completed successfully with 20 files detected and added to the index, and 0 files failed\"/>"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "### 测试 Knowledge Base\n",
+    "\n",
+    "在讨论大规模评估之前，我们先运行一个测试查询，检查 KB 是否正常工作。请回到 Knowledge Base 的详情页面。"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "例如，在下方截图中，可以在页面顶部的 *Knowledge Base overview* 面板中找到 Knowledge Base ID 为 `Z746ERZP5X`（请查看你自己的 *Knowledge Base ID*）。\n",
+    "\n",
+    "![](images/bedrock-kbs/04c-kb-main-page.png \"Screenshot of the main page of the knowledge base\")\n",
+    "\n",
+    "👉 将下方占位符**替换**为你的 Knowledge Base 的唯一 ID，然后运行下面的单元格继续："
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "knowledge_base_id = \"<TO FILL>\"  # Something like \"Z746ERZP5X\""
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "确定 ID 后，即可使用 Bedrock runtime [RetrieveAndGenerate API](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_agent-runtime_RetrieveAndGenerate.html) 查询你的 Knowledge Base。"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "query = \"What kind of economy does Victoria have?\""
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "# Use the RetrieveAndGenerate API with Nova Pro model to query the knowledge base\n",
+    "rag_resp = bedrock_agent_runtime.retrieve_and_generate(\n",
+    "    input={\"text\": query},\n",
+    "    retrieveAndGenerateConfiguration={\n",
+    "        \"knowledgeBaseConfiguration\": {\n",
+    "            \"knowledgeBaseId\": knowledge_base_id,\n",
+    "            \"modelArn\": f\"arn:aws:bedrock:{AWS_REGION}:{account_id}:inference-profile/us.amazon.nova-pro-v1:0\",\n",
+    "        },\n",
+    "        \"type\": \"KNOWLEDGE_BASE\",\n",
+    "    },\n",
+    "    # Optional session ID can help improve results for follow-up questions:\n",
+    "    # sessionId='string'\n",
+    ")\n",
+    "\n",
+    "print(\"Plain text response:\")\n",
+    "print(\"--------------------\")\n",
+    "print(rag_resp[\"output\"][\"text\"], end=\"\\n\\n\\n\")\n",
+    "\n",
+    "print(\"Full API output:\")\n",
+    "print(\"----------------\")\n",
+    "rag_resp"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "从上一个单元格的完整 API 响应可以看出，`RetrieveAndGenerate` 操作提供：\n",
+    "\n",
+    "- 最终的文本答案\n",
+    "- 来自搜索引擎的 `retrievedReferences`\n",
+    "- 具体的 `citations`，标明文本答案的各部分应引用哪些参考资料\n",
+    "\n",
+    "\n",
+    "也可以通过 API **仅执行检索**，跳过生成式答案合成步骤，如下所示："
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "retrieve_resp = bedrock_agent_runtime.retrieve(\n",
+    "    knowledgeBaseId=knowledge_base_id,\n",
+    "    retrievalQuery={\"text\": query},\n",
+    ")\n",
+    "print(json.dumps(retrieve_resp[\"retrievalResults\"], indent=2))"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "## 设置评估数据集与指标\n",
+    "\n",
+    "### 加载数据集\n",
+    "\n",
+    "在本示例中，我们将使用一个包含参考输入/输出对的数据集，它是通过查询 RAG 系统并整理结果得到的。关于如何从 Langfuse 获取生产数据，请参阅下文说明。\n",
+    "\n",
+    "数据集包含以下列：\n",
+    "\n",
+    "- `question`: list[str] - 用于评估 RAG 管道的问题。\n",
+    "\n",
+    "- `contexts`: list[list[str]] - 传入 LLM 用于回答问题的上下文。\n",
+    "\n",
+    "- `answer`: list[str] - RAG 管道生成并返回给用户的答案。\n",
+    "\n",
+    "- `ground_truths`: list[list[str]] - 问题的标准答案。不过在线评估时可以忽略此项，因为在我们的场景中无法获得标准答案数据。\n",
+    "\n",
+    "该数据集的详细信息请参阅 [Exploding Gradients Dataset](https://huggingface.co/datasets/explodinggradients/fiqa/viewer/ragas_eval)\n"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "我们先加载数据集。"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "from datasets import load_dataset\n",
+    "\n",
+    "\n",
+    "fiqa_eval = load_dataset(\"explodinggradients/fiqa\", \"ragas_eval\")[\"baseline\"]\n",
+    "fiqa_eval"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "### RAGAS 指标\n",
+    "我们将衡量 RAG 系统的以下几个方面。这些指标定义于 [RAGAS](https://docs.ragas.io/en/stable/concepts/metrics/available_metrics/)：\n",
+    "\n",
+    "- [Faithfulness](https://docs.ragas.io/en/stable/concepts/metrics/available_metrics/faithfulness/)：衡量生成答案与给定上下文之间的事实一致性。\n",
+    "- [Response relevancy](https://docs.ragas.io/en/stable/concepts/metrics/available_metrics/answer_relevance/)：ResponseRelevancy 指标衡量响应与用户输入的相关程度。\n",
+    "- [Context precision](https://docs.ragas.io/en/stable/concepts/metrics/available_metrics/context_precision/)：Context Precision 用于评估上下文中所有与标准答案相关的条目是否排名靠前。理想情况下，所有相关文本块都应出现在最靠前的位置。\n",
+    "\n",
+    "查看 [RAGAS 文档](https://docs.ragas.io/en/stable/concepts/metrics/available_metrics/)，进一步了解这些指标及其工作原理。"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "# import metrics\n",
+    "from ragas.metrics import (\n",
+    "    Faithfulness,\n",
+    "    LLMContextPrecisionWithoutReference,\n",
+    "    ResponseRelevancy,\n",
+    ")\n",
+    "\n",
+    "\n",
+    "# metrics you chose\n",
+    "metrics = [\n",
+    "    Faithfulness(),\n",
+    "    ResponseRelevancy(),\n",
+    "    LLMContextPrecisionWithoutReference(),\n",
+    "]"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "from ragas.metrics.base import MetricWithEmbeddings, MetricWithLLM\n",
+    "from ragas.run_config import RunConfig\n",
+    "\n",
+    "\n",
+    "# util function to init Ragas Metrics\n",
+    "def init_ragas_metrics(metrics, llm, embedding):\n",
+    "    for metric in metrics:\n",
+    "        if isinstance(metric, MetricWithLLM):\n",
+    "            print(metric.name + \" llm\")\n",
+    "            metric.llm = llm\n",
+    "        if isinstance(metric, MetricWithEmbeddings):\n",
+    "            print(metric.name + \" embedding\")\n",
+    "            metric.embeddings = embedding\n",
+    "        run_config = RunConfig()\n",
+    "        metric.init(run_config)"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "现在需要用你选择的 LLM 和嵌入模型初始化这些指标。本示例将使用 Bedrock Nova Pro 模型和 Titan 嵌入模型，并使用 `langchain-aws` 库提供的便捷封装。"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "from langchain_aws import BedrockEmbeddings, ChatBedrockConverse\n",
+    "from ragas.embeddings import LangchainEmbeddingsWrapper\n",
+    "from ragas.llms import LangchainLLMWrapper\n",
+    "\n",
+    "\n",
+    "config = {\n",
+    "    \"region_name\": AWS_REGION,  # workshop deployment region, e.g. \"us-west-2\"\n",
+    "    \"llm\": \"us.amazon.nova-pro-v1:0\",  # E.g you can also use the claude models \"anthropic.claude-3-5-sonnet-20241022-v2:0\"\n",
+    "    \"embeddings\": \"amazon.titan-embed-text-v2:0\",  # E.g or \"amazon.titan-embed-text-v2:0\"\n",
+    "    \"temperature\": 0.4,\n",
+    "}\n",
+    "\n",
+    "evaluator_llm = LangchainLLMWrapper(\n",
+    "    ChatBedrockConverse(\n",
+    "        region_name=config[\"region_name\"],\n",
+    "        base_url=f\"https://bedrock-runtime.{config['region_name']}.amazonaws.com\",\n",
+    "        model=config[\"llm\"],\n",
+    "        temperature=config[\"temperature\"],\n",
+    "    )\n",
+    ")\n",
+    "\n",
+    "evaluator_embeddings = LangchainEmbeddingsWrapper(\n",
+    "    BedrockEmbeddings(\n",
+    "        region_name=config[\"region_name\"],\n",
+    "        model_id=config[\"embeddings\"],\n",
+    "    )\n",
+    ")\n",
+    "\n",
+    "init_ragas_metrics(\n",
+    "    metrics,\n",
+    "    llm=evaluator_llm,\n",
+    "    embedding=evaluator_embeddings,\n",
+    ")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "## 使用 Langfuse 追踪评估结果\n",
+    "\n",
+    "可以通过两种方式使用 Ragas 进行基于模型的评估：\n",
+    "1. 为每个 Trace 评分：即对每个 Trace 条目运行评估。这能让你更清楚地了解对 RAG 管道的每次调用表现如何，但请注意成本。\n",
+    "\n",
+    "2. 抽样评分：定期随机抽取 Trace 样本并评分。这能降低成本，并大致估计应用的性能，但可能遗漏重要样本。\n",
+    "\n",
+    "在本示例中，我们将使用预构建数据集和基于 Bedrock Knowledge Base 的实时 RAG 管道演示这两种方案。"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "### 为每个 Trace 评分\n",
+    "\n",
+    "我们以单个 Trace 为小例子，看看如何用 Ragas 为其评分。首先定义一个工具函数，用所选指标为 Trace 评分。"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "from ragas.dataset_schema import SingleTurnSample\n",
+    "\n",
+    "\n",
+    "async def score_with_ragas(query, chunks, answer, metrics):\n",
+    "    scores = {}\n",
+    "    for metric in metrics:\n",
+    "        sample = SingleTurnSample(\n",
+    "            user_input=query,\n",
+    "            retrieved_contexts=chunks,\n",
+    "            response=answer,\n",
+    "        )\n",
+    "        print(f\"calculating {metric.name}\")\n",
+    "        scores[metric.name] = await metric.single_turn_ascore(sample)\n",
+    "    return scores"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "#### 为示例数据集条目评分\n",
+    "\n",
+    "对每个请求计算分数。下面我们将演示一个模拟应用，它执行以下步骤：\n",
+    "\n",
+    "- 获取用户的问题\n",
+    "- 从数据库或向量存储中获取可用于回答该问题的上下文\n",
+    "- 将问题和上下文传给 LLM 生成答案\n",
+    "\n",
+    "这里我们演示使用 Langfuse Python [low-level SDK](https://langfuse.com/docs/sdk/python/low-level-sdk) 以更细粒度的控制记录 Trace。你也可以在后面的章节中查看使用 [decorator](https://langfuse.com/docs/sdk/python/decorators) 的示例，或在 [langfuse 文档](https://langfuse.com/docs/sdk/overview)中了解更多。"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "# start a new trace when you get a question\n",
+    "row = fiqa_eval[0]\n",
+    "question = row[\"question\"]\n",
+    "contexts = row[\"contexts\"]\n",
+    "answer = row[\"answer\"]\n",
+    "\n",
+    "\n",
+    "# Create trace with proper input\n",
+    "trace = langfuse.trace(name=\"rag-fiqa\", input={\"question\": question}, metadata={\"dataset\": \"fiqa\"})\n",
+    "\n",
+    "# Create retrieval span and properly end it\n",
+    "retrieval_span = trace.span(name=\"retrieval\", input={\"question\": question})\n",
+    "retrieval_span.end(output={\"contexts\": contexts})\n",
+    "\n",
+    "# Create generation and properly end it\n",
+    "generation = trace.generation(name=\"generation\", input={\"question\": question, \"contexts\": contexts})\n",
+    "generation.end(output={\"answer\": answer})\n",
+    "\n",
+    "# End the trace with final output\n",
+    "trace.update(output={\"answer\": answer})\n",
+    "\n",
+    "# compute scores for the question, context, answer tuple\n",
+    "ragas_scores = await score_with_ragas(question, contexts, answer, metrics)\n",
+    "ragas_scores"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "print(\n",
+    "    f\"Now you can see this is traced in langfuse but with no score attached, we can check it in the Langfuse UI at:\\n{os.environ['LANGFUSE_HOST']}\"\n",
+    ")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "然后运行以下代码，将分数附加到 Trace 上"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "for m in metrics:\n",
+    "    langfuse.score(name=m.name, value=ragas_scores[m.name], trace_id=trace.id)"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "现在分数已附加\n",
+    "\n",
+    "![](images/bedrock-kbs/04e-langfuse-single-eval-trace-score.png)"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "#### 为 RAG 评分\n",
+    "我们已在第一部分设置好 Bedrock Knowledge Base，现在可以基于测试数据集**评估**其结果质量，以帮助我们**优化**配置，实现高质量与低成本。\n",
+    "\n",
+    "首先，加载包含问题、参考答案及其源文档的示例数据集（关于如何准备该数据集，请参阅[此 GitHub](https://github.com/aws-samples/llm-evaluation-methodology/blob/main/datasets/Prepare-SQuAD.ipynb)）：\n"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "dataset_df = pd.read_json(\"datasets/qa.manifest.jsonl\", lines=True)\n",
+    "dataset_df.head(10)"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "该数据集中的记录包括：\n",
+    "\n",
+    "- (`doc`) 本示例源文档的全文\n",
+    "- (`doc_id`) 源文档的唯一标识符\n",
+    "- (`question`) 要提出的用户问题\n",
+    "- (`question_id`) 问题的唯一标识符\n",
+    "- (`answers`) 由文档支持的参考\"正确\"答案列表（可能有多个）"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "如 [Ragas API 参考](https://docs.ragas.io/en/latest/references/evaluation.html)所示，Ragas 评估数据集中的记录通常包括：\n",
+    "\n",
+    "- 提出的 `question`\n",
+    "- 系统生成的 `answer`\n",
+    "- 答案所依据的实际文本 `contexts`（即搜索引擎检索到的文档片段）\n",
+    "- `ground_truth` 答案\n",
+    "\n",
+    "这里我们将使用 Langfuse Python SDK 的 `@observe()` 装饰器，把 [Langfuse 追踪](https://langfuse.com/docs/tracing)集成到 RAG 管道中。\n",
+    "\n",
+    "我们可以如下所示，通过 Bedrock KB 检索与生成管道运行一个示例问题，并提取参考资料以便计算指标。"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "import os as _os, sys as _sys; _sys.path.insert(0, _os.path.abspath(\"..\"))\n",
+    "from langfuse import observe\n",
+    "from langfuse_compat import langfuse_context\n",
+    "\n",
+    "\n",
+    "@observe(name=\"Knowledge Base Retrieve and Generate\")\n",
+    "def retrieve_and_generate(\n",
+    "    question: str,\n",
+    "    kb_id: str,\n",
+    "    generate_model_arn: str = f\"arn:aws:bedrock:{AWS_REGION}:{account_id}:inference-profile/us.amazon.nova-pro-v1:0\",\n",
+    "    **kwargs,\n",
+    "):\n",
+    "    rag_resp = bedrock_agent_runtime.retrieve_and_generate(\n",
+    "        input={\"text\": question},\n",
+    "        retrieveAndGenerateConfiguration={\n",
+    "            \"knowledgeBaseConfiguration\": {\n",
+    "                \"knowledgeBaseId\": kb_id,\n",
+    "                \"modelArn\": generate_model_arn,\n",
+    "            },\n",
+    "            \"type\": \"KNOWLEDGE_BASE\",\n",
+    "        },\n",
+    "    )\n",
+    "    answer = rag_resp[\"output\"][\"text\"]\n",
+    "\n",
+    "    # Fetch flat list of references from the nested citations -> retrievedReferences:\n",
+    "    all_refs = [r for cite in rag_resp[\"citations\"] for r in cite[\"retrievedReferences\"]]\n",
+    "    contexts = [r[\"content\"][\"text\"] for r in all_refs]\n",
+    "    ref_s3uris = [r[\"location\"][\"s3Location\"][\"uri\"] for r in all_refs]\n",
+    "    # Map e.g. 's3://.../doc_id.txt' to 'doc_id':\n",
+    "    ref_ids = [uri.rpartition(\"/\")[2].rpartition(\".\")[0] for uri in ref_s3uris]\n",
+    "\n",
+    "    # Log additional data to the trace\n",
+    "    langfuse_context.update_current_observation(\n",
+    "        input={\"question\": question, \"contexts\": contexts},\n",
+    "        output=answer,\n",
+    "        model=\"us.amazon.nova-pro-v1:0\",\n",
+    "        session_id=\"kb-rag-session\",\n",
+    "        tags=[\"dev\"],\n",
+    "        metadata=kwargs,\n",
+    "    )\n",
+    "\n",
+    "    # Get the trace ID for independent scoring\n",
+    "    trace_id = langfuse_context.get_current_trace_id()\n",
+    "    return {\n",
+    "        \"answer\": answer,\n",
+    "        \"retrieved_doc_ids\": ref_ids,\n",
+    "        \"retrieved_doc_texts\": contexts,\n",
+    "        \"trace_id\": trace_id,\n",
+    "    }"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "在请求到来时运行 RAG，并立即为结果评分。"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "from asyncio import run\n",
+    "import asyncio\n",
+    "\n",
+    "from langfuse import observe\n",
+    "\n",
+    "\n",
+    "@observe(name=\"Knowledge Base Pipeline\")\n",
+    "async def rag_pipeline(\n",
+    "    question,\n",
+    "    user_id: str | None = None,\n",
+    "    session_id: str | None = None,\n",
+    "    kb_id: str | None = None,\n",
+    "    metrics: Any | None = None,\n",
+    "):\n",
+    "    generated_answer = retrieve_and_generate(\n",
+    "        question=question,\n",
+    "        kb_id=kb_id,\n",
+    "        kwargs={\"database\": \"Bedrock Knowledge Base\", \"kb_id\": kb_id},\n",
+    "    )\n",
+    "    contexts = generated_answer[\"retrieved_doc_texts\"]\n",
+    "    answer = generated_answer[\"answer\"]\n",
+    "    trace_id = generated_answer[\"trace_id\"]\n",
+    "\n",
+    "    score = await score_with_ragas(question, contexts, answer=answer, metrics=metrics)\n",
+    "    \n",
+    "    langfuse_context.update_current_trace(\n",
+    "        user_id=user_id,\n",
+    "        session_id=session_id,\n",
+    "        tags=[\"dev\"],\n",
+    "    )\n",
+    "    for s in score:\n",
+    "        langfuse.score(name=s, value=score[s], trace_id=trace_id)\n",
+    "    return generated_answer"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "response = await rag_pipeline(dataset_df.iloc[0][\"question\"], kb_id=knowledge_base_id, metrics=metrics)\n",
+    "response"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "### 抽样评分\n",
+    "\n",
+    "根据应用架构和流量，为每条生产 Trace 评分可能既耗时又昂贵。这种情况下，最好先从抽样方法入手。确定要运行批处理的时间范围，以及要从该时间段中抽取的 Trace 数量。创建数据集并调用 ragas.evaluate 分析结果。\n",
+    "\n",
+    "你可以定期运行此流程，跟踪分数在不同时间段的变化，并发现是否存在异常。\n",
+    "\n",
+    "我们将评估之前由 `retrieve_and_generate()` 函数生成的现有结果。"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "对数据集中的前 10 个问题运行 RAG，模拟 10 条生产 Trace。"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "rag_generated_outputs = [\n",
+    "    retrieve_and_generate(\n",
+    "        question=rec.question,\n",
+    "        kb_id=knowledge_base_id,\n",
+    "        kwargs={\"database\": \"Bedrock Knowledge Base\", \"kb_id\": knowledge_base_id},\n",
+    "    )\n",
+    "    for _, rec in dataset_df.head(10).iterrows()\n",
+    "]\n",
+    "rag_generated_outputs[0]"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "结果上传到 langfuse 后，可以使用这个便捷函数按需获取。"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "from langfuse.api.resources.commons.types.trace_with_details import TraceWithDetails\n",
+    "\n",
+    "\n",
+    "def get_traces(\n",
+    "    limit: int = 5,\n",
+    "    name: str | None = None,\n",
+    "    user_id: str | None = None,\n",
+    "    session_id: str | None = None,\n",
+    "    from_timestamp: str | None = None,\n",
+    "    to_timestamp: str | None = None,\n",
+    ") -> list[TraceWithDetails]:\n",
+    "    \"\"\"Query Langfuse for traces matching the given filters.\n",
+    "    See https://langfuse.com/docs/query-traces for more details.\"\"\"\n",
+    "\n",
+    "    all_data = []\n",
+    "    page = 1\n",
+    "\n",
+    "    while True:\n",
+    "        response = langfuse.fetch_traces(\n",
+    "            page=page,\n",
+    "            name=name,\n",
+    "            user_id=user_id,\n",
+    "            session_id=session_id,\n",
+    "            from_timestamp=from_timestamp,\n",
+    "            to_timestamp=to_timestamp,\n",
+    "        )\n",
+    "        if not response.data:\n",
+    "            break\n",
+    "        page += 1\n",
+    "        all_data.extend(response.data)\n",
+    "        if len(all_data) > limit:\n",
+    "            break\n",
+    "\n",
+    "    return all_data[:limit]"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "import time\n",
+    "from random import sample\n",
+    "\n",
+    "\n",
+    "NUM_TRACES_TO_SAMPLE = 3\n",
+    "# Langfuse ingests traces asynchronously; wait briefly if the traces from the cells above are not queryable yet\n",
+    "for _ in range(12):\n",
+    "    traces = get_traces(name=\"Knowledge Base Retrieve and Generate\", limit=10)\n",
+    "    if traces:\n",
+    "        break\n",
+    "    print(\"Waiting for Langfuse to ingest the traces...\")\n",
+    "    time.sleep(5)\n",
+    "if len(traces) > NUM_TRACES_TO_SAMPLE:  # noqa: SIM108\n",
+    "    traces_sample = sample(traces, NUM_TRACES_TO_SAMPLE)\n",
+    "else:\n",
+    "    traces_sample = traces\n",
+    "\n",
+    "print(f\"Sampled {len(traces_sample)} traces from {len(traces)} filtered traces\")\n",
+    "for trace in traces_sample:\n",
+    "    print(f\"Trace ID: {trace.id}\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "现在我们构建一个批次并为其评分。Ragas 使用 huggingface dataset 对象构建数据集并运行评估。如果在自己的生产数据上运行，请使用正确的键从 Trace 中提取 question、contexts 和 answer"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "# score on a sample\n",
+    "evaluation_batch = {\n",
+    "    \"question\": [],\n",
+    "    \"contexts\": [],\n",
+    "    \"answer\": [],\n",
+    "    \"trace_id\": [],\n",
+    "}\n",
+    "\n",
+    "for sample in traces_sample:\n",
+    "    evaluation_batch[\"question\"].append(sample.input[\"question\"])\n",
+    "    evaluation_batch[\"contexts\"].append(sample.input[\"contexts\"])\n",
+    "    evaluation_batch[\"answer\"].append(sample.output)\n",
+    "    evaluation_batch[\"trace_id\"].append(sample.id)"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "使用 ragas evaluate 函数为整个数据集评分，而不是单轮评分。更多信息请参阅 [Ragas evaluate](https://docs.ragas.io/en/latest/references/evaluate/)。"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "# run ragas evaluate\n",
+    "from datasets import Dataset\n",
+    "from ragas import evaluate\n",
+    "from ragas.metrics import Faithfulness, ResponseRelevancy\n",
+    "\n",
+    "\n",
+    "ds = Dataset.from_dict(evaluation_batch)\n",
+    "evals_results = evaluate(\n",
+    "    ds,\n",
+    "    llm=evaluator_llm,\n",
+    "    embeddings=evaluator_embeddings,\n",
+    "    metrics=[Faithfulness(), ResponseRelevancy()],\n",
+    ")\n",
+    "evals_results"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "就这么简单！你可以查看一段时间内的分数。我们将结果渲染为 dataframe 来查看分数。"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "df = evals_results.to_pandas()\n",
+    "\n",
+    "# add the langfuse trace_id to the result dataframe\n",
+    "df[\"trace_id\"] = ds[\"trace_id\"]\n",
+    "\n",
+    "df.head()"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "你还可以将分数推送回 Langfuse 并附加到对应的 Trace 上。"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "for _, row in df.iterrows():\n",
+    "    for metric_name in [\"faithfulness\", \"answer_relevancy\"]:\n",
+    "        langfuse.score(name=metric_name, value=row[metric_name], trace_id=row[\"trace_id\"])"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "现在可以回到 Langfuse 控制台，查看 Trace 中更新后的分数。\n",
+    "\n",
+    "![](images/bedrock-kbs/score-with-sampling.png)"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "### 恭喜！\n",
+    "你已成功完成 Lab 2。\n",
+    "\n",
+    "如果你正在参加 AWS 活动，可以返回 workshop studio 查看更多说明，然后进入下一个实验，我们将在其中探索基于模型的评估和 Guardrails。"
+   ]
+  }
+ ],
+ "metadata": {
+  "kernelspec": {
+   "display_name": ".venv",
+   "language": "python",
+   "name": "python3"
+  },
+  "language_info": {
+   "codemirror_mode": {
+    "name": "ipython",
+    "version": 3
+   },
+   "file_extension": ".py",
+   "mimetype": "text/x-python",
+   "name": "python",
+   "nbconvert_exporter": "python",
+   "pygments_lexer": "ipython3",
+   "version": "3.12.3"
+  }
+ },
+ "nbformat": 4,
+ "nbformat_minor": 2
+}
