@@ -1,0 +1,95 @@
+.DS_Store
+
+# Python bytecode caches
+__pycache__/
+
+# Shared environment written by lab0-setup/setup.ipynb (discovered per-account)
+.env
+
+# Lab 5 generates its drift datasets at runtime; don't track the artifacts.
+lab5-monitoring/data/*.csv
+
+# Notebook builder script — not shipped; regenerates lab0-setup/setup.ipynb
+lab0-setup/build_setup.py
+
+# Local notebook dev tooling — not shipped, same rationale as build_setup.py
+# above. nbpatch.py edits .ipynb source in place; run_notebook.py executes a
+# lab headlessly. Neither is referenced by a lab or doc.
+scripts/nbpatch.py
+scripts/run_notebook.py
+
+# Jupyter autosave copies, and the cruft macOS leaves in a zip.
+.ipynb_checkpoints/
+__MACOSX/
+
+# Editable/`pip install -e` metadata for lab5-monitoring's local package.
+*.egg-info/
+
+# UCI Bank Marketing dataset — re-downloaded from archive.ics.uci.edu by the
+# lab 2 notebooks (and lab5-monitoring/src/setup/download_dataset.py), then
+# unzipped in place. Ships a stray .Rhistory we don't want either.
+lab2-data-prep/bank-additional.zip
+lab2-data-prep/bank-additional/
+
+# Job scripts the lab 2 notebooks write at runtime with open(...,'w') and then
+# pass to SageMaker Processing / EMR as the job's `code` entry point.
+lab2-data-prep/processing/
+lab2-data-prep/spark/
+
+# Fine-tuning dataset + prompt template emitted by lab-2a; consumed by lab-3b.
+lab2-data-prep/train.jsonl
+lab2-data-prep/test.jsonl
+lab2-data-prep/template.json
+# Serverless-format rendering written by lab-2a for the optional lab-3d.
+# The previous `sft_train.jsonl` entry never matched anything -- the notebook
+# writes these two names.
+lab2-data-prep/train_sft.jsonl
+lab2-data-prep/test_sft.jsonl
+
+# Runtime outputs in lab3-model-build. Not source:
+#   train.jsonl / test.jsonl / template.json  — lab-3b DOWNLOADS these from the
+#     S3 package lab-2a published, for local lineage and prompt formatting.
+#   evaluation.json / model_card.json         — lab-3c WRITES these, then uploads
+#     them as the model package's metrics and card.
+# Committing them pins one participant's run (and their DATA_SOURCE choice) into
+# the repo, and the next person's run silently diffs against it.
+lab3-model-build/train.jsonl
+lab3-model-build/test.jsonl
+lab3-model-build/template.json
+lab3-model-build/evaluation.json
+lab3-model-build/model_card.json
+#   test_eval.jsonl                           — lab-3d's optional Section 10
+#     downloads the held-out split here to score against.
+lab3-model-build/test_eval.jsonl
+
+# Training/inference entry points written by lab-3a at runtime.
+lab3-model-build/scripts/
+
+# SHAP plots and CSVs written by shap_utils.create_shap_visualizations().
+lab5-monitoring/shap_output/
+# Local-only runbook: session log of Lab 4A fixes and problems encountered.
+# Kept on disk as a reference but intentionally NOT committed/pushed.
+templates/CLASSIFICATION-PROJECT-TWO-REPOS.md
+
+# Generated walkthrough deck. scripts/generate-slides.py rebuilds it, cutting
+# its stage artwork from images/architecture.svg at build time -- so a
+# committed copy silently goes stale the moment that diagram changes, and it is
+# a ~2.8 MB binary that diffs as noise. slides/README.md stays tracked: it
+# documents how to rebuild and how to present it.
+slides/*.pptx
+# Scratch exports (PDF/PNG) if you render the deck for review.
+slides/*.pdf
+slides/*.png
+
+# Internal planning docs that live beside the source material in this folder and
+# are derived from it (unpublished launch blog, beta user guides). They quote
+# confidential detail -- beta IAM action lists, setup steps -- so they must not
+# reach GitHub or Workshop Studio. Named explicitly rather than slides/*.md so
+# slides/README.md stays tracked (see the note above).
+slides/catalog-integration-tasks.md
+slides/tech-blog-draft.md
+# Unpublished source and draft documents: the launch blog arrives as .docx and
+# the how-to draft may too. Both are pre-announcement material under embargo, and
+# neither was covered by the .pdf/.pptx/.png rules above -- the launch blog .docx
+# showed as a plain untracked file, i.e. one `git add .` away from being pushed.
+slides/*.docx

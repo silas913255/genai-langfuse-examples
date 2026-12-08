@@ -1,0 +1,14 @@
+{
+  "aws_region": "us-east-1",
+  "sagemaker_project_name": "",
+  "sagemaker_pipeline_role_arn": "",
+  "athena_database": "bank_marketing",
+  "training_table": "training_data",
+  "evaluation_table": "evaluation_data",
+  "DataBucketName": "",
+  "model_package_group_name": "bank-classification-model-group",
+  "mlflow_tracking_uri": "",
+  "mlflow_experiment_name": "bank-classification-experiment",
+  "accuracy_threshold": 0.7,
+  "validation_fraction": 0.1
+}

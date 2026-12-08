@@ -1,0 +1,188 @@
+# This workflow will get the approved model from model registry and deploy to dev, pre-prod and prod
+
+name: Sagemaker Model Deploy Pipeline 
+run-name: ${{ github.actor }} is deploying a new model to SageMaker
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - config/deploy_config.json
+  workflow_dispatch:
+    inputs:
+      model_package_group_name:
+        description: 'Model Package Group Name'
+        required: false
+        type: string
+      model_package_arn:
+        description: 'Model Package ARN'
+        required: false
+        type: string
+      sagemaker_project_name:
+        description: 'SageMaker Project Name'
+        required: false
+        type: string
+      sagemaker_project_id:
+        description: 'SageMaker Project ID'
+        required: false
+        type: string
+      logLevel:
+        description: 'Log level'
+        required: false
+        default: 'warning'
+        type: choice
+        options:
+          - info
+          - warning
+          - debug
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  CONFIG_FILE: config/deploy_config.json
+
+jobs:
+  GitHub-Actions-Deploy:
+
+    runs-on: ubuntu-latest
+    steps:
+    - run: echo "The job was automatically triggered by a ${{ github.event_name }} event."
+    - run: echo "This job is now running on a ${{ runner.os }} server hosted by GitHub!"
+    - run: echo "The name of your branch is ${{ github.ref }} and your repository is ${{ github.repository }}."
+    - env:
+        COMMIT_MSG: ${{ github.event.head_commit.message }}
+      run: echo "The commit message for the event - $COMMIT_MSG"
+    - uses: actions/checkout@v4
+    - name: Check out repository code
+      uses: actions/checkout@v4
+    - name: Set up Python 3.11
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.11"
+
+    - name: Load Configuration
+      id: load_config
+      env:
+        MODEL_PACKAGE_GROUP_NAME: ${{ secrets.MODEL_PACKAGE_GROUP_NAME }}
+      run: |
+        AWS_REGION=$(jq -r '.aws_region' ${{ env.CONFIG_FILE }})
+        DEPLOY_ACCOUNT=$(jq -r '.deploy_account' ${{ env.CONFIG_FILE }})
+        DATA_BUCKET_NAME=$(jq -r '.DataBucketName' ${{ env.CONFIG_FILE }})
+        
+        echo "aws_region=$AWS_REGION" >> $GITHUB_OUTPUT
+        echo "deploy_account=$DEPLOY_ACCOUNT" >> $GITHUB_OUTPUT
+        echo "model_package_group_name=$MODEL_PACKAGE_GROUP_NAME" >> $GITHUB_OUTPUT
+        echo "data_bucket_name=$DATA_BUCKET_NAME" >> $GITHUB_OUTPUT
+
+    - name: Configure Dev Account AWS Credentials
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+          role-to-assume: ${{secrets.OIDC_ROLE_GITHUB_WORKFLOW}}
+          aws-region: ${{ steps.load_config.outputs.aws_region }}
+
+    - name: Install dependencies
+      run: |
+        sh install-prerequisites-brew.sh
+        python -m pip install --upgrade pip
+        if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+                 
+    - name: CDK Synth
+      env:
+        MODEL_PACKAGE_GROUP_NAME: ${{ secrets.MODEL_PACKAGE_GROUP_NAME }}
+        MODEL_PACKAGE_ARN: ${{ github.event.inputs.model_package_arn || secrets.MODEL_PACKAGE_ARN }}
+        DEPLOY_ACCOUNT: ${{ secrets.DEPLOY_ACCOUNT }}
+        ARTIFACT_BUCKET: ${{ secrets.ARTIFACT_BUCKET }}
+        SAGEMAKER_PROJECT_NAME: ${{ secrets.SAGEMAKER_PROJECT_NAME }}
+        SAGEMAKER_PROJECT_ID: ${{ secrets.SAGEMAKER_PROJECT_ID }}
+        AMAZON_DATAZONE_DOMAIN: ${{ secrets.AMAZON_DATAZONE_DOMAIN }}
+        AMAZON_DATAZONE_SCOPENAME: ${{ secrets.AMAZON_DATAZONE_SCOPENAME }}
+        AMAZON_DATAZONE_PROJECT: ${{ secrets.AMAZON_DATAZONE_PROJECT }}
+        SAGEMAKER_DOMAIN_ARN: ${{ secrets.SAGEMAKER_DOMAIN_ARN }}
+        SAGEMAKER_SPACE_ARN: ${{ secrets.SAGEMAKER_SPACE_ARN }}
+      run: |
+        cdk synth --no-lookups 
+        
+    - name: Check and Create Bootstrap
+      env:
+        AWS_REGION: ${{ steps.load_config.outputs.aws_region }}
+        DEPLOY_ACCOUNT: ${{ secrets.DEPLOY_ACCOUNT }}
+        OIDC_ROLE_GITHUB_WORKFLOW: ${{secrets.OIDC_ROLE_GITHUB_WORKFLOW}}
+        CDK_QUALIFIER: "gitactions"
+        MODEL_PACKAGE_GROUP_NAME: ${{ secrets.MODEL_PACKAGE_GROUP_NAME }}
+        MODEL_PACKAGE_ARN: ${{ github.event.inputs.model_package_arn || secrets.MODEL_PACKAGE_ARN }}
+        ARTIFACT_BUCKET: ${{ secrets.ARTIFACT_BUCKET }}
+        SAGEMAKER_PROJECT_NAME: ${{ secrets.SAGEMAKER_PROJECT_NAME }}
+        SAGEMAKER_PROJECT_ID: ${{ secrets.SAGEMAKER_PROJECT_ID }}
+        AMAZON_DATAZONE_DOMAIN: ${{ secrets.AMAZON_DATAZONE_DOMAIN }}
+        AMAZON_DATAZONE_SCOPENAME: ${{ secrets.AMAZON_DATAZONE_SCOPENAME }}
+        AMAZON_DATAZONE_PROJECT: ${{ secrets.AMAZON_DATAZONE_PROJECT }}
+        SAGEMAKER_DOMAIN_ARN: ${{ secrets.SAGEMAKER_DOMAIN_ARN }}
+        SAGEMAKER_SPACE_ARN: ${{ secrets.SAGEMAKER_SPACE_ARN }}
+      run: |
+        # Validate ARN format
+        if [[ ! "${OIDC_ROLE_GITHUB_WORKFLOW}" =~ ^arn:aws:iam::[0-9]{12}:role/ ]]; then
+          echo "Error: OIDC_ROLE_GITHUB_WORKFLOW must be a valid IAM role ARN"
+          exit 1
+        fi
+        
+        echo "DEPLOY_ACCOUNT is set: $([ -n "${DEPLOY_ACCOUNT}" ] && echo 'YES' || echo 'NO - empty!')"
+        echo "AWS_REGION: ${AWS_REGION}"
+        
+        STACK_EXISTS=$(aws cloudformation list-stacks \
+          --stack-status-filter CREATE_COMPLETE UPDATE_COMPLETE \
+          --query "StackSummaries[?StackName=='CDKToolkit-${CDK_QUALIFIER}'].StackName" \
+          --output text) || true
+        
+        if [ ! -z "$STACK_EXISTS" ]; then
+          echo "Bootstrap stack CDKToolkit-${CDK_QUALIFIER} already exists, proceeding with deployment..."
+        else
+          echo "Bootstrap stack CDKToolkit-${CDK_QUALIFIER} not found, creating new stack..."
+          cdk bootstrap aws://${DEPLOY_ACCOUNT}/${AWS_REGION} \
+            --toolkit-stack-name CDKToolkit-${CDK_QUALIFIER} \
+            --qualifier ${CDK_QUALIFIER} \
+            --trust ${DEPLOY_ACCOUNT} \
+            --cloudformation-execution-policies arn:aws:iam::aws:policy/AdministratorAccess 
+        fi
+
+    - name: Extract model package info
+      id: extract_info
+      run: |
+        MODEL_PACKAGE_ARN="${{ github.event.inputs.model_package_arn }}"
+        SAGEMAKER_PROJECT_NAME="${{ github.event.inputs.sagemaker_project_name }}"
+    
+        MODEL_PACKAGE_GROUP=$(echo "$MODEL_PACKAGE_ARN" | cut -d'/' -f2 | tr '_' '-')
+        MODEL_VERSION=$(echo "$MODEL_PACKAGE_ARN" | cut -d'/' -f3 | tr '_' '-')
+        SAGEMAKER_PROJECT_NAME=$(echo "$SAGEMAKER_PROJECT_NAME" | tr '_' '-')
+        COMBINED="${SAGEMAKER_PROJECT_NAME}-${MODEL_PACKAGE_GROUP}-${MODEL_VERSION}"
+        if [[ "$COMBINED" =~ ^-+$ ]] || [[ -z "$COMBINED" ]]; then
+          COMBINED=""
+        fi
+        echo "combined=$COMBINED" >> $GITHUB_OUTPUT
+          
+    - name: CDK Deploy
+      env:
+        CDK_QUALIFIER: "gitactions"
+        MODEL_PACKAGE_GROUP_NAME: ${{ secrets.MODEL_PACKAGE_GROUP_NAME }}
+        MODEL_PACKAGE_ARN: ${{ github.event.inputs.model_package_arn || secrets.MODEL_PACKAGE_ARN }}
+        DEPLOY_ACCOUNT: ${{ secrets.DEPLOY_ACCOUNT }}
+        ARTIFACT_BUCKET: ${{ secrets.ARTIFACT_BUCKET }}
+        SAGEMAKER_PROJECT_NAME: ${{ github.event.inputs.sagemaker_project_name || secrets.SAGEMAKER_PROJECT_NAME }}
+        SAGEMAKER_PROJECT_ID: ${{ github.event.inputs.sagemaker_project_id || secrets.SAGEMAKER_PROJECT_ID }}
+        AMAZON_DATAZONE_DOMAIN: ${{ secrets.AMAZON_DATAZONE_DOMAIN }}
+        AMAZON_DATAZONE_SCOPENAME: ${{ secrets.AMAZON_DATAZONE_SCOPENAME }}
+        AMAZON_DATAZONE_PROJECT: ${{ github.event.inputs.sagemaker_project_id || secrets.AMAZON_DATAZONE_PROJECT }}
+        SAGEMAKER_DOMAIN_ARN: ${{ secrets.SAGEMAKER_DOMAIN_ARN }}
+        SAGEMAKER_SPACE_ARN: ${{ secrets.SAGEMAKER_SPACE_ARN }}
+        stack_name: ${{ steps.extract_info.outputs.combined || 'sagemaker-endpoint-stack' }}
+      run: |
+        cdk deploy \
+          --require-approval never \
+          --toolkit-stack-name CDKToolkit-${CDK_QUALIFIER} \
+          --context "@aws-cdk/core:bootstrapQualifier=${CDK_QUALIFIER}" \
+          --verbose
+
+  
+    - run: echo "This github action job's status is ${{ job.status }}."
